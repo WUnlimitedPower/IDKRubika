@@ -2,6 +2,7 @@ import asyncio
 from typing import List, Optional
 
 import json
+import time
 import requests
 import logging
 
@@ -29,6 +30,11 @@ class RubikaBot:
             self.database_name: str = "messages"
 
         self.message_database: Database = Database(f"{self.database_name}.db")
+        # جدول ذخیره‌ی پیام‌ها (برای ریپلای/بعدی و get_message)
+        self.message_database.create_table(
+            "message",
+            {"id": "TEXT", "chat_id": "TEXT", "data": "TEXT"},
+        )
         self.tparse: Track_parsed = Track_parsed()
         self.chat_data_saver: ChatDataSaver = ChatDataSaver()
 
@@ -49,26 +55,77 @@ class RubikaBot:
             raise ValueError(f"Invalid response from Rubika API for {method}: expected a JSON object")
         return result
 
-    def _extract_message(self,chat_id,result: dict) -> Optional[Message]:
-        """از پاسخ sendMessage/sendPoll/... مدل Message می‌سازه (اگه موجود باشه)"""
-        data = result.get("data", {})
-        msg = data.get("message")
+    def _extract_message(self, chat_id, result: dict, sent_data: Optional[dict] = None) -> Optional[Message]:
+        """از پاسخ sendMessage/sendPoll/... مدل Message می‌سازد و ذخیره می‌کند.
+
+        طبق داکیومنت روبیکا، خروجی sendMessage فقط {data:{message_id}} است،
+        نه پیام کامل. پس پیام را از داده‌ی ارسالی خودمان (sent_data) بازسازی
+        می‌کنیم تا پیام‌های ارسالیِ ربات همیشه ذخیره شوند (لازم برای ریپلای/بعدی).
+        """
+        result = result if isinstance(result, dict) else {}
+        rdata = result.get("data", {})
+        if not isinstance(rdata, dict):
+            rdata = {}
+
+        def _find_mid(r):
+            return r.get("message_id") if isinstance(r, dict) else None
+
+        msg = rdata.get("message")
+
         if isinstance(msg, dict):
-            return Message(msg,chat_id,self)
-        return None
+            # پیام کامل (برخی متدها)
+            if not msg.get("message_id"):
+                mid = _find_mid(rdata) or _find_mid(result)
+                if not mid:
+                    return None
+                msg["message_id"] = mid
+        elif isinstance(msg, str):
+            # data.message خودش message_id است
+            mid = msg or _find_mid(rdata) or _find_mid(result)
+            if not mid:
+                return None
+            msg = dict(sent_data or {})
+            msg["message_id"] = mid
+            msg.setdefault("chat_id", chat_id)
+            msg.setdefault("time", int(time.time()))
+        elif rdata.get("message_id") and ("text" in rdata or "time" in rdata or "sender_id" in rdata):
+            # خودِ data پیام است
+            msg = rdata
+        else:
+            # فقط message_id (حالت رایج روبیکا) → از sent_data بازسازی کن
+            mid = _find_mid(rdata) or _find_mid(result)
+            if not mid:
+                return None
+            msg = dict(sent_data or {})
+            msg["message_id"] = mid
+            msg.setdefault("chat_id", chat_id)
+            msg.setdefault("time", int(time.time()))
+
+        msg_id = str(msg.get("message_id", "") or "")
+        if not msg_id:
+            return None
+        self.message_database.set("message", {
+            'id': msg_id,
+            'chat_id': chat_id,
+            'data': json.dumps(msg, ensure_ascii=False),
+        })
+        return Message(msg, chat_id, self)
 
     def _idk_make_metadata(self, text: str, parse_mode: str = "MARKDOWN"):
         parsed = self.tparse.parse(text, parse_mode)
         return parsed.get("text", text), parsed.get("metadata")
 
     def get_message(self,chat_id: str, message_id: str) -> Optional[Message]:
-        data: dict = json.loads(self.message_database.get(
+        record = self.message_database.get(
             "message",{"chat_id": chat_id,"id": message_id}
-        )['data'])
-
-        logging.info(data)
-        
-        return Message(data,data['chat_id'],self)
+        )
+        if not record or not record.get("data"):
+            return None
+        try:
+            data: dict = json.loads(record["data"])
+        except (ValueError, TypeError):
+            return None
+        return Message(data, data.get("chat_id", chat_id), self)
 
 
     def get_me(self) -> Bot:
@@ -90,18 +147,18 @@ class RubikaBot:
         if metadata:
             data["metadata"] = metadata
         result = await asyncio.to_thread(self._post, "sendMessage", data)
-        return self._extract_message(chat_id, result)
+        return self._extract_message(chat_id, result, data)
     
     
     async def send_poll(self, chat_id: str, question: str, options: List[str], **kwargs) -> Optional[Message]:
         data = {"chat_id": chat_id, "question": question, "options": options, **kwargs}
         result = await asyncio.to_thread(self._post, "sendPoll", data)
-        return self._extract_message(chat_id,result)
+        return self._extract_message(chat_id, result, data)
     
     async def send_location(self, chat_id: str, latitude: str, longitude: str, **kwargs) -> Optional[Message]:
         data = {"chat_id": chat_id, "latitude": latitude, "longitude": longitude, **kwargs}
         result = await asyncio.to_thread(self._post, "sendLocation", data)
-        return self._extract_message(chat_id,result)
+        return self._extract_message(chat_id, result, data)
     
     async def send_contact(self, chat_id: str, first_name: str, last_name: str, phone_number: str, **kwargs) -> Optional[Message]:
         data = {
@@ -112,7 +169,7 @@ class RubikaBot:
             **kwargs,
         }
         result = await asyncio.to_thread(self._post, "sendContact", data)
-        return self._extract_message(chat_id,result)
+        return self._extract_message(chat_id, result, data)
 
     async def get_chat(self, chat_id: str) -> Chat:
         chat_type = detect_chat_type(chat_id)
@@ -241,7 +298,7 @@ class RubikaBot:
             if metadata:
                 data["metadata"] = metadata
         result = await asyncio.to_thread(self._post, "sendFile", data)
-        return self._extract_message(chat_id, result)
+        return self._extract_message(chat_id, result, data)
     
     async def send_photo(self, chat_id: str, photo_path: str, caption: str = "", parse_mode: str = "MARKDOWN", **kwargs) -> Optional[Message]:
         return await self._send_file_common(chat_id, photo_path, FileTypeEnum.Image, caption, parse_mode=parse_mode, **kwargs)
