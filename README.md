@@ -1,3 +1,6 @@
+ایول https://github.com/WUnlimitedPower/IDKTelegram اومده هر رباتی رو با این بزتید به راحتی میتونید به تلگرام کانورت کنید.
+
+
 # Rubika Bot Some Codes for C+V in Projects
 ## فقط یسری کد برای کپی پیسته 
 ### In Python
