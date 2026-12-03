@@ -18,6 +18,7 @@ from .enums import (
     MetadataTypeEnum,
     UpdateTypeEnum,
     ChatTypeEnum,
+    PaymentStatusEnum,
 )
 
 if TYPE_CHECKING:
@@ -98,6 +99,17 @@ class ForwardedFrom:
         self.message_id: str = data.get("message_id", "")
         self.from_chat_id: str = data.get("from_chat_id", "")
         self.from_sender_id: str = data.get("from_sender_id", "")
+
+
+class PaymentStatus:
+    def __init__(self, data: dict):
+        if isinstance(data, PaymentStatus):
+            self.__dict__.update(data.__dict__)
+            return
+        self.payment_id: str = data.get("payment_id", "")
+        self.status: Optional[PaymentStatusEnum] = _enum_value(
+            PaymentStatusEnum, data.get("status")
+        )
 
 
 class ContactMessage:
@@ -356,6 +368,9 @@ class Update:
         self.updated_message: Optional[Message] = _msg_nested(
             data.get("updated_message"),bot,self.chat_id
         )
+        self.updated_payment: Optional[PaymentStatus] = _nested(
+            PaymentStatus, data.get("updated_payment")
+        )
         self.event_data: Optional[Event] = _nested(Event, data.get("event_data"))
 
 
@@ -557,9 +572,14 @@ class BotCommand:
 
 
 class InlineMessage:
-    def __init__(self, data: dict):
+    """An InlineKeypad (glass button) click delivered by ``ReceiveInlineMessage``."""
+
+    def __init__(self, data: dict, bot: "RubikaBot" = None):
+        self.bot = bot
         if isinstance(data, InlineMessage):
             self.__dict__.update(data.__dict__)
+            if bot is not None:
+                self.bot = bot
             return
         self.sender_id: str = data.get("sender_id", "")
         self.text: str = data.get("text", "")
@@ -568,6 +588,53 @@ class InlineMessage:
         self.aux_data: Optional[AuxData] = _nested(AuxData, data.get("aux_data"))
         self.message_id: str = data.get("message_id", "")
         self.chat_id: str = data.get("chat_id", "")
+
+    @property
+    def button_id(self) -> str:
+        """The ``id`` of the InlineKeypad button that was pressed."""
+        return self.aux_data.button_id if self.aux_data else ""
+
+    @property
+    def start_id(self) -> str:
+        return self.aux_data.start_id if self.aux_data else ""
+
+    async def reply_text(
+        self,
+        text: str,
+        parse_mode: str = "MARKDOWN",
+        delete_after: Optional[float] = None,
+    ) -> Optional[Message]:
+        if self.bot is None:
+            raise RuntimeError("InlineMessage is not attached to a bot")
+        sent = await self.bot.send_message(
+            chat_id=self.chat_id,
+            text=text,
+            parse_mode=parse_mode,
+            reply_to_message_id=self.message_id,
+        )
+        if sent and delete_after is not None:
+            await sent.delete(delete_after=delete_after)
+        return sent
+
+    async def edit_keypad(self, keypad: Keypad):
+        """Replace the InlineKeypad of the message the user clicked."""
+        if self.bot is None:
+            raise RuntimeError("InlineMessage is not attached to a bot")
+        return await self.bot.edit_inline_keypad(
+            chat_id=self.chat_id,
+            message_id=self.message_id,
+            inline_keypad=keypad,
+        )
+
+    async def edit_text(self, text: str, parse_mode: str = "MARKDOWN"):
+        if self.bot is None:
+            raise RuntimeError("InlineMessage is not attached to a bot")
+        return await self.bot.edit_message_text(
+            chat_id=self.chat_id,
+            message_id=self.message_id,
+            text=text,
+            parse_mode=parse_mode,
+        )
 
 
 class MessageTextUpdate:

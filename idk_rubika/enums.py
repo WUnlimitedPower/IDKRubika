@@ -8,6 +8,7 @@ class UpdateTypeEnum(str, Enum):
     StartedBot = "StartedBot"
     StoppedBot = "StoppedBot"
     EventData = "EventData"
+    UpdatedPayment = "UpdatedPayment"
 
 
 class EventTypeEnum(str, Enum):
@@ -122,6 +123,11 @@ class FileTypeEnum(str, Enum):
     Video = "Video"
     Music = "Music"
     Gif = "Gif"
+
+
+class PaymentStatusEnum(str, Enum):
+    Paid = "Paid"
+    NotPaid = "NotPaid"
 
 
 class ForwardedFromEnum(str, Enum):

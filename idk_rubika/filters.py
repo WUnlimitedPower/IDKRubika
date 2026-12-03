@@ -1,5 +1,14 @@
 from .enums import EventTypeEnum, UpdateTypeEnum
-from .models import Update
+from .models import InlineMessage, Update
+
+
+def _button_id_of(obj) -> str:
+    """Return ``aux_data.button_id`` for an Update, Message or InlineMessage."""
+    message = obj
+    if isinstance(obj, Update):
+        message = obj.new_message or obj.updated_message
+    aux = getattr(message, "aux_data", None)
+    return getattr(aux, "button_id", "") or ""
 
 
 class BaseFilter:
@@ -100,8 +109,49 @@ class filters:
     def event_type(t: EventTypeEnum) -> BaseFilter:
         return filters._EventType(t)
 
+    class _Button(BaseFilter):
+        def __init__(self, button_ids):
+            if isinstance(button_ids, str):
+                button_ids = [button_ids]
+            self.button_ids = set(button_ids)
+
+        def __call__(self, obj) -> bool:
+            return _button_id_of(obj) in self.button_ids
+
+    @staticmethod
+    def button(button_ids) -> BaseFilter:
+        """Match a ChatKeypad or InlineKeypad click by its ``button_id``."""
+        return filters._Button(button_ids)
+
+    # Alias with a more explicit name for InlineKeypad (glass buttons).
+    inline_button = button
+
+    class _Inline(BaseFilter):
+        def __call__(self, obj) -> bool:
+            return isinstance(obj, InlineMessage)
+
+    inline = _Inline()
+
+    class _InlineText(BaseFilter):
+        def __init__(self, text):
+            self.text = text
+
+        def __call__(self, obj) -> bool:
+            return isinstance(obj, InlineMessage) and obj.text == self.text
+
+    @staticmethod
+    def inline_text(text: str) -> BaseFilter:
+        return filters._InlineText(text)
+
+    class _ButtonAny(BaseFilter):
+        def __call__(self, obj) -> bool:
+            return bool(_button_id_of(obj))
+
+    any_button = _ButtonAny()
+
     edited_message = _UpdateType(UpdateTypeEnum.UpdatedMessage)
     removed_message = _UpdateType(UpdateTypeEnum.RemovedMessage)
     started_bot = _UpdateType(UpdateTypeEnum.StartedBot)
     stopped_bot = _UpdateType(UpdateTypeEnum.StoppedBot)
     event_data = _UpdateType(UpdateTypeEnum.EventData)
+    updated_payment = _UpdateType(UpdateTypeEnum.UpdatedPayment)

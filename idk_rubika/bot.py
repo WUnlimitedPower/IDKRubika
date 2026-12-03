@@ -17,6 +17,7 @@ from .enums import (
 from .database import Database
 from .metadata import Track_parsed
 from .chat_data_saver import ChatDataSaver
+from .serialization import to_jsonable
 
 class RubikaBot:
     def __init__(self, token: str ,temp_messages_database: bool = False,timeout: int = 30, base_url: str = "https://botapi.rubika.ir/v3/"):
@@ -45,7 +46,7 @@ class RubikaBot:
         response = requests.post(
             url=f"{self.base_url}{self.token}/{method}",
             headers={"Content-Type": "application/json"},
-            json=data if data is not None else {},
+            json=to_jsonable(data) if data is not None else {},
             timeout=timeout,
         )
         response.raise_for_status()
@@ -107,7 +108,7 @@ class RubikaBot:
         self.message_database.set("message", {
             'id': msg_id,
             'chat_id': chat_id,
-            'data': json.dumps(msg, ensure_ascii=False),
+            'data': json.dumps(to_jsonable(msg), ensure_ascii=False),
         })
         return Message(msg, chat_id, self)
 
@@ -148,8 +149,24 @@ class RubikaBot:
             data["metadata"] = metadata
         result = await asyncio.to_thread(self._post, "sendMessage", data)
         return self._extract_message(chat_id, result, data)
-    
-    
+
+    async def send_inline_keypad(
+        self,
+        chat_id: str,
+        text: str,
+        inline_keypad: Keypad,
+        parse_mode: str = "MARKDOWN",
+        **kwargs,
+    ) -> Optional[Message]:
+        """Send a message carrying an InlineKeypad (glass buttons)."""
+        return await self.send_message(
+            chat_id=chat_id,
+            text=text,
+            parse_mode=parse_mode,
+            inline_keypad=inline_keypad,
+            **kwargs,
+        )
+
     async def send_poll(self, chat_id: str, question: str, options: List[str], **kwargs) -> Optional[Message]:
         data = {"chat_id": chat_id, "question": question, "options": options, **kwargs}
         result = await asyncio.to_thread(self._post, "sendPoll", data)
@@ -215,6 +232,33 @@ class RubikaBot:
             **kwargs,
         }
         return await asyncio.to_thread(self._post, "editMessageKeypad", data)
+
+    async def edit_inline_keypad(self, chat_id: str, message_id: str, inline_keypad: Keypad, **kwargs):
+        """Update only the InlineKeypad (glass buttons) of an existing message.
+
+        The Rubika docs are inconsistent about the method name (both
+        ``editMessageKeypad`` and ``editInlineKeypad`` appear in their examples),
+        so this tries the documented name first and falls back to the other.
+        """
+        data = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "inline_keypad": inline_keypad,
+            **kwargs,
+        }
+        try:
+            result = await asyncio.to_thread(self._post, "editMessageKeypad", data)
+        except Exception:
+            return await asyncio.to_thread(self._post, "editInlineKeypad", data)
+        status = None
+        if isinstance(result, dict):
+            rdata = result.get("data")
+            status = result.get("status") or (
+                rdata.get("status") if isinstance(rdata, dict) else None
+            )
+        if status in (None, "Done", "OK"):
+            return result
+        return await asyncio.to_thread(self._post, "editInlineKeypad", data)
     
     async def delete_message(self, chat_id: str, message_id: str) -> DeleteResult:
         data = {"chat_id": chat_id, "message_id": message_id}

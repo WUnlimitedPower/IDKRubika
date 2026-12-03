@@ -40,6 +40,24 @@ class UpdateHandler(Handler):
     def __init__(self, update_type: UpdateTypeEnum, callback):
         super().__init__(callback, filters.update_type(update_type))
 
+
+class InlineHandler(Handler):
+    """Handles InlineKeypad (glass button) clicks from ``ReceiveInlineMessage``.
+
+    The callback receives ``(inline_message, context)`` and may return a dict
+    that is sent back to Rubika as the webhook response (e.g. a
+    ``MessageKeypadUpdate``/``MessageTextUpdate`` payload).
+    """
+
+    def __init__(self, callback, filter_: Optional[BaseFilter] = None):
+        super().__init__(callback, filter_)
+
+
+class InlineButtonHandler(InlineHandler):
+    def __init__(self, button_id, callback):
+        super().__init__(callback, filters.inline_button(button_id))
+
+
 class CommandTextHandler(MessageHandler):
     """
     مثل CommandHandler، ولی بدون اسلش.

@@ -2,4 +2,7 @@
 offsets/
 messages.db
 temp_messages.db
+chats_data.db
+*.db-wal
+*.db-shm
 start.jpeg
