@@ -31,7 +31,11 @@ CACHE_DIR = Path.home() / ".cache" / "idk_rubika"
 
 SSH_URL_PATTERNS = {
     "localhost.run": re.compile(r"https://[A-Za-z0-9][A-Za-z0-9.-]*\.lhr\.life"),
-    "serveo": re.compile(r"https://[A-Za-z0-9][A-Za-z0-9.-]*\.serveo\.net"),
+    # Serveo now hands out *.serveousercontent.com. Do NOT match
+    # console.serveo.net (its control panel) which is not a tunnel.
+    "serveo": re.compile(
+        r"https://[A-Za-z0-9][A-Za-z0-9.-]*\.serveousercontent\.com"
+    ),
     "pinggy": re.compile(r"https://[A-Za-z0-9][A-Za-z0-9.-]*\.pinggy\.(?:link|io)"),
 }
 
@@ -209,14 +213,24 @@ def _host_resolves(url: str) -> bool:
         return False
 
 
-def wait_until_reachable(url: str, timeout: float = 90.0) -> bool:
+def wait_until_reachable(
+    url: str, timeout: float = 90.0, expect_marker: Optional[str] = '"ok"'
+) -> bool:
+    """Wait until the public URL actually serves our webhook server.
+
+    ``expect_marker`` guards against landing/console pages (e.g. serveo's
+    console) that answer 200 but are not the tunnel.
+    """
     deadline = time.time() + timeout
     last_error: Optional[Exception] = None
     while time.time() < deadline:
         try:
             request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
             with urllib.request.urlopen(request, timeout=10) as response:
-                if response.status < 500:
+                body = response.read(512).decode("utf-8", "replace")
+                if response.status < 500 and (
+                    expect_marker is None or expect_marker in body
+                ):
                     log.info("Tunnel is reachable at %s", url)
                     return True
         except Exception as error:  # noqa: BLE001 - retry until timeout
