@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import json
+import time
 from typing import List, Optional
 
 from .bot import RubikaBot
@@ -223,6 +224,7 @@ class Application(RubikaBot):
         cloudflared_bin: Optional[str] = None,
         register_endpoints: bool = True,
         register_attempts: int = 6,
+        inline_sync: bool = False,
     ):
         """Run the bot in webhook mode, optionally behind a free public tunnel.
 
@@ -249,6 +251,7 @@ class Application(RubikaBot):
                     cloudflared_bin=cloudflared_bin,
                     register_endpoints=register_endpoints,
                     register_attempts=register_attempts,
+                    inline_sync=inline_sync,
                 )
             )
         except KeyboardInterrupt:
@@ -256,7 +259,7 @@ class Application(RubikaBot):
 
     run_webhook = run_free_webhook
 
-    def _make_webhook_handlers(self, loop: asyncio.AbstractEventLoop):
+    def _make_webhook_handlers(self, loop: asyncio.AbstractEventLoop, inline_sync: bool = False):
         def on_update(payload: dict):
             data = payload.get("update", payload) if isinstance(payload, dict) else {}
             if not isinstance(data, dict):
@@ -278,6 +281,10 @@ class Application(RubikaBot):
             future = asyncio.run_coroutine_threadsafe(
                 self._process_inline(inline_message), loop
             )
+            if not inline_sync:
+                # Answer Rubika immediately, run the handler in the background.
+                future.add_done_callback(self._log_future_error)
+                return None
             try:
                 return future.result(timeout=30)
             except Exception as error:  # noqa: BLE001 - never break the webhook
@@ -351,9 +358,10 @@ class Application(RubikaBot):
         cloudflared_bin: Optional[str] = None,
         register_endpoints: bool = True,
         register_attempts: int = 6,
+        inline_sync: bool = False,
     ):
         loop = asyncio.get_running_loop()
-        on_update, on_inline = self._make_webhook_handlers(loop)
+        on_update, on_inline = self._make_webhook_handlers(loop, inline_sync=inline_sync)
         routes = build_routes(on_update, on_inline, secret=secret)
 
         server = WebhookServer((host, port), routes)
@@ -363,50 +371,111 @@ class Application(RubikaBot):
         tunnel: Optional[Tunnel] = None
         base_url = (public_url or "").rstrip("/")
         is_token_mode = (tunnel_mode or "").strip().lower() == "token"
+        has_tunnel = (not base_url) or is_token_mode
+
+        async def start_and_register() -> None:
+            nonlocal tunnel, base_url
+            if tunnel is not None:
+                tunnel.stop()
+                tunnel = None
+            started = await asyncio.to_thread(
+                start_tunnel, tunnel_mode, port, host, cloudflared_bin, tunnel_token
+            )
+            tunnel = started
+            new_base = (tunnel.url or "").rstrip("/") if tunnel else ""
+            if is_token_mode and not new_base:
+                new_base = (public_url or "").rstrip("/")
+            if new_base:
+                base_url = new_base
+            if base_url:
+                await asyncio.to_thread(wait_until_reachable, base_url + "/health", 90)
+            if register_endpoints and base_url:
+                await self._register_webhook_endpoints(
+                    base_url, secret=secret, attempts=register_attempts
+                )
+            logging.info(
+                "Webhook update URL: %s", base_url + webhook_path("update", secret)
+            )
+            logging.info(
+                "Webhook inline URL: %s", base_url + webhook_path("inline", secret)
+            )
+
+        async def refresh_registration() -> None:
+            if register_endpoints and base_url:
+                await self._register_webhook_endpoints(
+                    base_url, secret=secret, attempts=register_attempts
+                )
 
         try:
-            if not base_url or is_token_mode:
+            if has_tunnel:
                 try:
-                    tunnel = await asyncio.to_thread(
-                        start_tunnel,
-                        tunnel_mode,
-                        port,
-                        host,
-                        cloudflared_bin,
-                        tunnel_token,
-                    )
-                    if tunnel and tunnel.url:
-                        base_url = tunnel.url.rstrip("/")
-                    if base_url:
-                        await asyncio.to_thread(
-                            wait_until_reachable, base_url + "/health", 90
-                        )
+                    await start_and_register()
                 except Exception as error:  # noqa: BLE001 - keep serving locally
                     logging.error("Could not start tunnel: %s", error)
                     if not is_token_mode:
                         base_url = ""
-
-            if base_url:
-                if register_endpoints:
-                    await self._register_webhook_endpoints(
-                        base_url, secret=secret, attempts=register_attempts
-                    )
-                else:
-                    logging.info("Public URL: %s", base_url)
+            elif base_url:
+                try:
+                    await refresh_registration()
+                except Exception as error:  # noqa: BLE001
+                    logging.error("Could not register endpoints: %s", error)
                 logging.info(
                     "Webhook update URL: %s", base_url + webhook_path("update", secret)
                 )
                 logging.info(
                     "Webhook inline URL: %s", base_url + webhook_path("inline", secret)
                 )
-            else:
+
+            if not base_url:
                 logging.warning(
                     "No public URL available; Rubika cannot reach this server yet."
                 )
 
             self._running = True
+            last_health = time.time()
+            logging.info("Webhook self-healer is on")
             while self._running:
-                await asyncio.sleep(1)
+                await asyncio.sleep(5)
+                if not self._running:
+                    break
+
+                if not has_tunnel:
+                    # Own proxy / fixed URL: just refresh registration occasionally.
+                    if (
+                        register_endpoints
+                        and base_url
+                        and time.time() - last_health >= 1800
+                    ):
+                        last_health = time.time()
+                        try:
+                            await refresh_registration()
+                            logging.info("Re-registered endpoints for %s", base_url)
+                        except Exception as error:  # noqa: BLE001
+                            logging.error("Endpoint re-registration failed: %s", error)
+                    continue
+
+                need_restart = tunnel is None or not tunnel.is_alive()
+                if not need_restart and base_url and time.time() - last_health >= 60:
+                    last_health = time.time()
+                    reachable = await asyncio.to_thread(
+                        wait_until_reachable, base_url + "/health", 10
+                    )
+                    if not reachable:
+                        logging.warning("Tunnel health check failed; restarting")
+                        need_restart = True
+
+                if not need_restart:
+                    continue
+
+                if tunnel is not None and not tunnel.is_alive():
+                    logging.warning("Tunnel process died; restarting")
+                try:
+                    await start_and_register()
+                    last_health = time.time()
+                    logging.info("Tunnel restarted and endpoints re-registered")
+                except Exception as error:  # noqa: BLE001 - retry on next tick
+                    logging.error("Tunnel restart failed: %s", error)
+                    tunnel = None
         finally:
             if tunnel is not None:
                 tunnel.stop()
