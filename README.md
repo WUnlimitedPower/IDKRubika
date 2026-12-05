@@ -125,7 +125,9 @@ app.run_free_webhook(
 
 - `run_free_webhook` همون `run_webhook` هست، فرقی ندارن.
 - اگه خودت دامنه و HTTPS داری، `public_url="https://example.com"` بده تا تونل نسازه.
-- اگه Cloudflare توی شبکه‌ات فیلتر بود، `tunnel_mode="ssh"` بذار تا مستقیم بره سراغ SSH.
+- اگه Cloudflare توی شبکه‌ات فیلتر بود، `tunnel_mode="ssh"` بذار تا مستقیم بره سراغ SSH. (serveo روی پورت 443 می‌زنه تا روی هاست‌هایی که پورت 22 بسته‌ست هم کار کنه)
+- اگه Named Tunnel کلادفلر داری: `tunnel_mode="token"` و `tunnel_token="..."` و `public_url="https://your-domain"`.
+- `cloudflared` اول به‌صورت باینری استاتیک از GitHub گرفته می‌شه و اگه نشد از پکیج apt؛ اگه روی هاستت به `dpkg-deb` دسترسی نداشتی هم مشکلی نیست.
 - لاگ‌ها به‌صورت پیش‌فرض روی `INFO` فعالن؛ اگه چیزی کار نکرد، اول لاگ `Inline click ... button=...` یا `Received update ...` رو چک کن.
 
 ## دکمه شیشه‌ای (InlineKeypad)

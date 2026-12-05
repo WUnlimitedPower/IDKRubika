@@ -218,6 +218,7 @@ class Application(RubikaBot):
         port: int = 8787,
         public_url: Optional[str] = None,
         tunnel_mode: str = "auto",
+        tunnel_token: Optional[str] = None,
         secret: str = "",
         cloudflared_bin: Optional[str] = None,
         register_endpoints: bool = True,
@@ -243,6 +244,7 @@ class Application(RubikaBot):
                     port=port,
                     public_url=public_url,
                     tunnel_mode=tunnel_mode,
+                    tunnel_token=tunnel_token,
                     secret=secret,
                     cloudflared_bin=cloudflared_bin,
                     register_endpoints=register_endpoints,
@@ -344,6 +346,7 @@ class Application(RubikaBot):
         port: int = 8787,
         public_url: Optional[str] = None,
         tunnel_mode: str = "auto",
+        tunnel_token: Optional[str] = None,
         secret: str = "",
         cloudflared_bin: Optional[str] = None,
         register_endpoints: bool = True,
@@ -359,21 +362,29 @@ class Application(RubikaBot):
 
         tunnel: Optional[Tunnel] = None
         base_url = (public_url or "").rstrip("/")
+        is_token_mode = (tunnel_mode or "").strip().lower() == "token"
 
         try:
-            if not base_url:
+            if not base_url or is_token_mode:
                 try:
                     tunnel = await asyncio.to_thread(
-                        start_tunnel, tunnel_mode, port, host, cloudflared_bin
+                        start_tunnel,
+                        tunnel_mode,
+                        port,
+                        host,
+                        cloudflared_bin,
+                        tunnel_token,
                     )
-                    base_url = (tunnel.url or "").rstrip("/") if tunnel else ""
+                    if tunnel and tunnel.url:
+                        base_url = tunnel.url.rstrip("/")
                     if base_url:
                         await asyncio.to_thread(
                             wait_until_reachable, base_url + "/health", 90
                         )
                 except Exception as error:  # noqa: BLE001 - keep serving locally
                     logging.error("Could not start tunnel: %s", error)
-                    base_url = ""
+                    if not is_token_mode:
+                        base_url = ""
 
             if base_url:
                 if register_endpoints:

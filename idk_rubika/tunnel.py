@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 log = logging.getLogger(__name__)
 
 DEB_BASE = "https://pkg.cloudflare.com"
+GH_RELEASE = "https://github.com/cloudflare/cloudflared/releases/latest/download"
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) idk-rubika/1.0"
 CACHE_DIR = Path.home() / ".cache" / "idk_rubika"
 
@@ -104,18 +105,25 @@ def find_cloudflared(explicit: Optional[str] = None) -> Optional[str]:
     return None
 
 
-def ensure_cloudflared(explicit: Optional[str] = None) -> str:
-    existing = find_cloudflared(explicit)
-    if existing:
-        log.info("Using cloudflared at %s", existing)
-        return existing
+def _github_asset_name(arch: str) -> str:
+    return {"amd64": "amd64", "arm64": "arm64", "armhf": "arm"}.get(arch, "amd64")
 
-    target = Path(explicit) if explicit else CACHE_DIR / "cloudflared"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    arch = _arch_slug()
 
+def _mark_executable(target: Path) -> None:
+    target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _download_github_binary(target: Path, arch: str) -> None:
+    asset = _github_asset_name(arch)
+    url = f"{GH_RELEASE}/cloudflared-linux-{asset}"
+    _download(url, target)
+    if not target.is_file() or target.stat().st_size == 0:
+        raise RuntimeError("Downloaded cloudflared binary is empty")
+
+
+def _extract_from_deb(target: Path, arch: str) -> None:
     packages_url = f"{DEB_BASE}/cloudflared/dists/any/main/binary-{arch}/Packages"
-    log.info("cloudflared not found; fetching %s", packages_url)
+    log.info("Fetching %s", packages_url)
     packages = _fetch(packages_url).decode("utf-8", "replace")
 
     filename = None
@@ -138,7 +146,7 @@ def ensure_cloudflared(explicit: Optional[str] = None) -> str:
         extract_dir.mkdir()
         try:
             subprocess.run(["dpkg-deb", "-x", str(deb), str(extract_dir)], check=True)
-        except (FileNotFoundError, subprocess.CalledProcessError):
+        except (OSError, subprocess.CalledProcessError):
             log.info("dpkg-deb unavailable; extracting with ar + tar")
             subprocess.run(["ar", "x", str(deb)], cwd=tmp_path, check=True)
             data_archives = sorted(tmp_path.glob("data.tar.*"))
@@ -152,9 +160,42 @@ def ensure_cloudflared(explicit: Optional[str] = None) -> str:
             raise RuntimeError("cloudflared binary missing after extraction")
         shutil.copy2(binary, target)
 
-    target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    log.info("Installed cloudflared at %s", target)
-    return str(target)
+
+def ensure_cloudflared(explicit: Optional[str] = None) -> str:
+    existing = find_cloudflared(explicit)
+    if existing:
+        log.info("Using cloudflared at %s", existing)
+        return existing
+
+    target = Path(explicit) if explicit else CACHE_DIR / "cloudflared"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    arch = _arch_slug()
+
+    errors = []
+    try:
+        log.info("cloudflared not found; downloading static binary from GitHub")
+        _download_github_binary(target, arch)
+        _mark_executable(target)
+        log.info("Installed cloudflared at %s", target)
+        return str(target)
+    except Exception as error:  # noqa: BLE001 - try the apt package next
+        errors.append(f"github: {error}")
+        log.warning("Could not download cloudflared from GitHub (%s)", error)
+        if target.exists():
+            target.unlink()
+
+    try:
+        log.info("Trying the Cloudflare apt package instead")
+        _extract_from_deb(target, arch)
+        _mark_executable(target)
+        log.info("Installed cloudflared at %s", target)
+        return str(target)
+    except Exception as error:  # noqa: BLE001 - report both failures
+        errors.append(f"deb: {error}")
+        if target.exists():
+            target.unlink()
+
+    raise RuntimeError("; ".join(errors))
 
 
 def _host_resolves(url: str) -> bool:
@@ -268,7 +309,8 @@ def _ssh_command(provider: str, port: int) -> list:
     if provider == "localhost.run":
         return ["ssh", *SSH_COMMON, "-R", f"80:{target}", "nokey@localhost.run"]
     if provider == "serveo":
-        return ["ssh", *SSH_COMMON, "-R", f"80:{target}", "serveo.net"]
+        # Port 443 works on hosts that block outbound SSH port 22.
+        return ["ssh", *SSH_COMMON, "-p", "443", "-R", f"80:{target}", "serveo.net"]
     if provider == "pinggy":
         return ["ssh", *SSH_COMMON, "-p", "443", "-R", f"0:{target}", "a.pinggy.io"]
     raise ValueError(f"Unknown SSH tunnel provider: {provider}")
@@ -276,23 +318,56 @@ def _ssh_command(provider: str, port: int) -> list:
 
 def start_ssh_tunnel(
     port: int,
-    providers: Tuple[str, ...] = ("localhost.run", "serveo", "pinggy"),
+    providers: Tuple[str, ...] = ("localhost.run", "serveo"),
     timeout: float = 60.0,
+    attempts: int = 2,
 ) -> Tunnel:
     for provider in providers:
-        cmd = _ssh_command(provider, port)
-        process, url = _spawn_and_wait(cmd, SSH_URL_PATTERNS[provider], timeout)
-        if url:
-            log.info("Public URL: %s", url)
-            return Tunnel(process, url, f"ssh:{provider}")
-        log.warning("SSH provider %s did not publish a URL; trying next", provider)
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
+        for attempt in range(1, attempts + 1):
+            cmd = _ssh_command(provider, port)
+            process, url = _spawn_and_wait(cmd, SSH_URL_PATTERNS[provider], timeout)
+            if url:
+                log.info("Public URL: %s", url)
+                return Tunnel(process, url, f"ssh:{provider}")
+            log.warning(
+                "SSH provider %s attempt %d/%d did not publish a URL",
+                provider,
+                attempt,
+                attempts,
+            )
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
     raise RuntimeError("No SSH tunnel provider produced a public URL")
+
+
+def start_named_tunnel(
+    token: str,
+    cloudflared_bin: Optional[str] = None,
+) -> Tunnel:
+    """Start a named Cloudflare tunnel using a tunnel token.
+
+    The public hostname is configured in the Cloudflare dashboard, so it is not
+    parsed from the output; pass it through ``public_url`` to the Application.
+    """
+    if not token:
+        raise RuntimeError("tunnel_mode='token' requires a tunnel token")
+    binary = ensure_cloudflared(cloudflared_bin)
+    cmd = [binary, "tunnel", "--no-autoupdate", "run", "--token", token]
+    log.info("Starting named Cloudflare tunnel")
+    process = subprocess.Popen(  # noqa: S603 - fixed command
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        stdin=subprocess.DEVNULL,
+    )
+    threading.Thread(target=_pump_logs, args=(process,), daemon=True).start()
+    return Tunnel(process, None, "token")
 
 
 def start_tunnel(
@@ -300,6 +375,7 @@ def start_tunnel(
     port: int = 8787,
     host: str = "127.0.0.1",
     cloudflared_bin: Optional[str] = None,
+    tunnel_token: Optional[str] = None,
 ) -> Optional[Tunnel]:
     """Start a free tunnel. Returns ``None`` when mode is ``none``."""
     mode = (mode or "auto").strip().lower()
@@ -309,6 +385,9 @@ def start_tunnel(
 
     if mode == "none":
         return None
+
+    if mode == "token":
+        return start_named_tunnel(tunnel_token or "", cloudflared_bin)
 
     if mode in ("quick", "cloudflare"):
         return start_quick_tunnel(local_url, cloudflared_bin)

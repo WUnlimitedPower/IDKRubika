@@ -70,7 +70,7 @@ from .models import (
 )
 from .conversation import ConversationHandler
 from .webhook import WebhookServer, build_routes, webhook_path
-from .tunnel import Tunnel, start_tunnel, wait_until_reachable
+from .tunnel import Tunnel, start_named_tunnel, start_tunnel, wait_until_reachable
 
 __all__ = [
     "Application",
@@ -146,5 +146,6 @@ __all__ = [
     "webhook_path",
     "Tunnel",
     "start_tunnel",
+    "start_named_tunnel",
     "wait_until_reachable",
 ]
