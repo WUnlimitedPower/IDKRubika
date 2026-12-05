@@ -40,7 +40,9 @@ SSH_URL_PATTERNS = {
 }
 
 SSH_COMMON = [
-    "-T",
+    # Force a pseudo-terminal (-tt). Some providers (e.g. serveo) buffer their
+    # output and never print the public URL when connected with plain -T.
+    "-tt",
     "-o",
     "StrictHostKeyChecking=no",
     "-o",
