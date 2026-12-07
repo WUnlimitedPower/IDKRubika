@@ -9,7 +9,7 @@ import re
 
 from .models import (
     Bot, Chat, BotCommand, Message, Update,
-    File, Keypad,DeleteResult,detect_chat_type
+    File, Keypad,DeleteResult,ChatMember,detect_chat_type
 )
 from .enums import (
     FileTypeEnum, UpdateEndpointTypeEnum, ChatKeypadTypeEnum,
@@ -377,3 +377,41 @@ class RubikaBot:
             return member_count
         else:
             return None
+
+    async def get_chat_member(self,chat_id: str, user_id: str):
+        """
+        user_id is that sender_id
+
+        rubika wtf...
+        """
+        data = {
+            'chat_id': chat_id,
+            'user_id': user_id
+        }
+        result = await asyncio.to_thread(self._post, "getChatMember", data)
+        return ChatMember(result.get('data',{}).get('chat_member',{}))
+
+    async def is_joined_to_chat(self,chat_id: str, sender_id: str) -> bool:
+        chat_member = await self.get_chat_member(chat_id,sender_id)
+        return (chat_member.status != None)
+
+
+# if that mf is not join and say yh bro i joined
+# {'status': 'INVALID_ACCESS', 'dev_message': 'This user_id is not a member of the chat.'}
+
+# if he joined:
+# {
+#     'status': 'OK',
+#     'data': {
+#         'chat_member': {
+#             'user_id': 'u0KNTwG0be78a5669029140ae35cc740', 
+#             'status': 'Creator', 
+#             'access_list': [
+#                 'EditAllMessages', 
+#                 'DeleteGlobalAllMessages', 
+#                 'SendMessages', 
+#                 'ViewMembers'
+#             ]
+#         }
+#     }
+# }

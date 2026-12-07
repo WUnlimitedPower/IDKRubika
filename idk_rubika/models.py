@@ -654,6 +654,26 @@ class MessageKeypadUpdate:
         self.message_id: str = data.get("message_id", "")
         self.inline_keypad: Optional[Keypad] = _nested(Keypad, data.get("inline_keypad"))
 
+class ChatMember:
+
+    def __init__(self,raw_data: dict) -> None:
+        self.sender_id: Optional[str] = raw_data.get('user_id')
+        self.status: Optional['str'] = raw_data.get('status')
+        self.access_list: Optional[list] = raw_data.get('access_list',[])
+        
+        self.have_access_to_edit_all_messages: bool = (
+            self.access_list is not None and 'EditAllMessages' in self.access_list
+        )
+        self.have_access_to_delete_global_all_messages: bool = (
+                    self.access_list is not None and 'DeleteGlobalAllMessages' in self.access_list
+        )
+        self.have_access_to_send_messages: bool = (
+                    self.access_list is not None and 'SendMessages' in self.access_list
+        )
+        self.have_access_to_view_members: bool = (
+                    self.access_list is not None and 'ViewMembers' in self.access_list
+        )
+
 
  # ===========================
 
