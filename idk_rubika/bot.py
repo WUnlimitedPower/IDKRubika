@@ -370,6 +370,12 @@ class RubikaBot:
         )
         return await self._extract_member_count(res.text)
 
+    async def get_private_channel_member_count_by_link(self,link: str):
+        res = requests.get(
+            link # w method BTW
+        )
+        return await self._extract_member_count(res.text)
+
     async def _extract_member_count(self,html: str):
         match = re.search(r'<span class="user-last-message">\s*(\d+)\s*مشترک', html)
         if match:
