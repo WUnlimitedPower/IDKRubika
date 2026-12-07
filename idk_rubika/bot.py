@@ -394,24 +394,3 @@ class RubikaBot:
     async def is_joined_to_chat(self,chat_id: str, sender_id: str) -> bool:
         chat_member = await self.get_chat_member(chat_id,sender_id)
         return (chat_member.status != None)
-
-
-# if that mf is not join and say yh bro i joined
-# {'status': 'INVALID_ACCESS', 'dev_message': 'This user_id is not a member of the chat.'}
-
-# if he joined:
-# {
-#     'status': 'OK',
-#     'data': {
-#         'chat_member': {
-#             'user_id': 'u0KNTwG0be78a5669029140ae35cc740', 
-#             'status': 'Creator', 
-#             'access_list': [
-#                 'EditAllMessages', 
-#                 'DeleteGlobalAllMessages', 
-#                 'SendMessages', 
-#                 'ViewMembers'
-#             ]
-#         }
-#     }
-# }
