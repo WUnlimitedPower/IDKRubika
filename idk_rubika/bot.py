@@ -5,6 +5,7 @@ import json
 import time
 import requests
 import logging
+import re
 
 from .models import (
     Bot, Chat, BotCommand, Message, Update,
@@ -361,3 +362,18 @@ class RubikaBot:
 
     async def send_document(self, chat_id: str, file_path: str, caption: str = "", parse_mode: str = "MARKDOWN", **kwargs) -> Optional[Message]:
         return await self._send_file_common(chat_id, file_path, FileTypeEnum.File, caption, parse_mode=parse_mode, **kwargs)
+
+
+    async def get_channel_member_count_by_username(self,username: str):
+        res = requests.get(
+            f'https://rubika.ir/{username}'
+        )
+        return await self._extract_member_count(res.text)
+
+    async def _extract_member_count(self,html: str):
+        match = re.search(r'<span class="user-last-message">\s*(\d+)\s*مشترک', html)
+        if match:
+            member_count = int(match.group(1))
+            return member_count
+        else:
+            return None
